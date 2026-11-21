@@ -125,12 +125,20 @@ desvio dos 5 folds (`outputs/cv/report_extended.json`): teste `full`
 e as figuras `cv_*` de `figure_cv_results.py`. A aproximação de Laplace saiu
 do texto. O autor pediu que o *autoencoder* seja citado no referencial e na
 arquitetura; o texto também declara que o treino desliga o ramo de atenção.
-As Figuras 9 e 10 (arquitetura do GOTAS) vêm de
-`docs/figures/gotas_ae_arquitetura.drawio`, páginas `fluxo` e `paineis`,
-geradas por `docs/figures/gotas_ae_arquitetura_gera.py` e exportadas com o
-draw.io Desktop (`drawio -x -f pdf --crop -p 1|2`); a figura antiga do
-GOTAS-ARX saiu do artigo. A Figura 11 (folds sobre as séries) vem de
-`notebooks/training/scripts/figure_cv_folds.py`. Legendas: título curto no
+A Figura 10 (arquitetura do GOTAS) é TikZ no próprio `main.tex`, numa
+página inteira (`[p]`), com as macros `\onda`, `\grafbanda`, `\grafsaidab`,
+`\painelsaida` e `\etapagotas` no preâmbulo. Ela mostra a previsão em oito
+etapas (séries → bandas → grafo por instante → GNN de cada banda, com o
+codificador, a atenção e o decodificador → grafo por passo → contribuição de
+cada banda → soma com os ganhos diretos e o Chebyshev → previsão com a
+cascata), e o texto da arquitetura segue a figura etapa por etapa (revisão de
+21/11/2026). Ela substituiu as duas figuras do draw.io
+(`docs/figures/gotas_ae_arquitetura.drawio`, hoje sem uso). Cada passo $k$ usa
+só as entradas programadas da hora $t+k$: os ganhos das outras horas do
+horizonte são exatamente zero nos 10 modelos, e por isso a equação extraída
+traz $\eta_{ikq}\,u_q(t+k)$. A Figura 9 (folds sobre as séries) vem de
+`notebooks/training/scripts/figure_cv_folds.py`, e a Figura 11 (*à trous*), de
+`figure_atrous.py`. Legendas: título curto no
 `\caption` e a chave de cores ou de painéis, curta, no `\legend`.
 
 **O modelo.** Chama-se **GOTAS** (*Graph Operator for Transfer-function
