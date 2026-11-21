@@ -22,8 +22,8 @@ COL = {
 
 
 class Page:
-    def __init__(self, name: str, w: int, h: int) -> None:
-        self.name, self.w, self.h = name, w, h
+    def __init__(self, name: str, w: int, h: int, fs: int = FS) -> None:
+        self.name, self.w, self.h, self.fs = name, w, h, fs
         self.cells: list[str] = []
         self.n = 2
 
@@ -31,7 +31,8 @@ class Page:
         self.n += 1
         return f"{self.name[:3]}{self.n}"
 
-    def box(self, x, y, w, h, html, key="cinza", fs=FS, extra="") -> str:
+    def box(self, x, y, w, h, html, key="cinza", fs=None, extra="") -> str:
+        fs = fs or self.fs
         fill, stroke = COL[key]
         i = self._id()
         style = (
@@ -51,7 +52,7 @@ class Page:
         style = (
             f"rounded=1;arcSize=4;whiteSpace=wrap;html=1;fillColor={fill};"
             f"opacity=45;strokeColor={stroke};strokeWidth=2;verticalAlign=top;"
-            f"align=left;spacingLeft=8;spacingTop=2;fontSize={FS};fontStyle=1;"
+            f"align=left;spacingLeft=8;spacingTop=2;fontSize={self.fs};fontStyle=1;"
         )
         self.cells.append(
             f'<mxCell id="{i}" value="{escape(title)}" style="{style}" '
@@ -60,7 +61,8 @@ class Page:
         )
         return i
 
-    def text(self, x, y, w, h, html, fs=FS, align="center") -> str:
+    def text(self, x, y, w, h, html, fs=None, align="center") -> str:
+        fs = fs or self.fs
         i = self._id()
         style = (
             f"text;html=1;whiteSpace=wrap;align={align};verticalAlign=middle;"
@@ -73,7 +75,8 @@ class Page:
         )
         return i
 
-    def circle(self, x, y, d, label, key="cinza", fs=FS) -> str:
+    def circle(self, x, y, d, label, key="cinza", fs=None) -> str:
+        fs = fs or self.fs
         fill, stroke = COL[key]
         i = self._id()
         style = (
@@ -284,7 +287,7 @@ f.edge(nivel, prev)
 f.edge(prev, perda, dashed=True, exit_=(1, 0.5), entry=(0, 0.5))
 
 # --------------------------------------------------------------- painéis
-g = Page("paineis", 760, 1000)
+g = Page("paineis", 760, 1000, fs=18)  # entra a 85% da escala no artigo
 W2, H2 = 365, 310
 pos = {
     "A": (10, 10),
@@ -314,8 +317,8 @@ w1 = g.box(x0 + 140, y0 + 140, 85, 40, f"w{S('1')}", "A")
 w2 = g.box(x0 + 265, y0 + 140, 85, 40, f"w{S('2')}", "A")
 g.edge(c0, c1)
 g.edge(c1, c2)
-g.text(x0 + 95, y0 + 42, 50, 26, "1 h", fs=14)
-g.text(x0 + 220, y0 + 42, 50, 26, "2 h", fs=14)
+g.text(x0 + 95, y0 + 42, 50, 26, "1 h", fs=16)
+g.text(x0 + 220, y0 + 42, 50, 26, "2 h", fs=16)
 g.edge(c1, w1)
 g.edge(c2, w2)
 g.text(
@@ -342,8 +345,8 @@ for j, (lab, hgt) in enumerate(
 ):
     bx = x0 + 18 + j * 68
     g.box(bx + 10, y0 + 120 - hgt, 40, hgt, "", "B", extra="rounded=0;")
-    lat.append(g.box(bx, y0 + 130, 62, 40, lab, "B", fs=14))
-g.text(x0 + 15, y0 + 40, 200, 30, f"pesos α{S('kτ')}", fs=15, align="left")
+    lat.append(g.box(bx, y0 + 130, 62, 40, lab, "B", fs=16))
+g.text(x0 + 15, y0 + 40, 200, 30, f"pesos α{S('kτ')}", fs=17, align="left")
 q = g.box(x0 + 15, y0 + 195, 140, 40, f"consulta q{S('k')}", "B")
 ctx = g.box(x0 + 210, y0 + 195, 140, 40, f"contexto g{S('k')}", "B")
 g.edge(q, ctx)
@@ -404,7 +407,7 @@ lc = g.box(
     50,
     f"cascata L{P('c')}<br>κ ∫ (u{S('4')} − ŷ{S('1')})",
     "E",
-    fs=15,
+    fs=17,
 )
 yd = g.box(
     x0 + 195,
@@ -413,7 +416,7 @@ yd = g.box(
     50,
     f"saída direta<br>ŷ{S('2')}{P('direto')}",
     "E",
-    fs=15,
+    fs=17,
 )
 mix = g.box(
     x0 + 95,
@@ -422,7 +425,7 @@ mix = g.box(
     45,
     f"w{S('k')} L{P('c')} + (1−w{S('k')}) ŷ{S('2')}{P('direto')}",
     "E",
-    fs=15,
+    fs=17,
 )
 g.edge(lc, mix, exit_=(0.5, 1), entry=(0.25, 0))
 g.edge(yd, mix, exit_=(0.5, 1), entry=(0.75, 0))
@@ -437,14 +440,14 @@ g.text(
 # F: perda e falhas simuladas
 x0, y0 = pos["F"]
 for j, lab in enumerate(("zero", "valor preso", "saturação")):
-    g.box(x0 + 15 + j * 115, y0 + 60, 105, 40, lab, "F", fs=15)
+    g.box(x0 + 15 + j * 115, y0 + 60, 105, 40, lab, "F", fs=17)
 g.text(
     x0 + 10,
     y0 + 105,
     W2 - 20,
     50,
     "em 30% das janelas, até 24 h,<br>com o valor real como alvo",
-    fs=15,
+    fs=17,
 )
 g.text(
     x0 + 10,
