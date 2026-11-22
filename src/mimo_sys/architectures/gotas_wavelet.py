@@ -59,6 +59,26 @@ def atrous(x: torch.Tensor, levels: int) -> torch.Tensor:
     return torch.stack(comps, dim=-1)
 
 
+def chebyshev_residual(
+    target_past: torch.Tensor, coeffs: torch.Tensor
+) -> torch.Tensor:
+    """`(b, K, i)` explicit polynomial NARX correction.
+
+    `r_i[k] = sum_{l,d} c[i, k, l, d] T_d(z_i(t - l))`, with `z` the
+    centred past of output `i` clamped to `[-1, 1]` and `T_d` the
+    Chebyshev polynomials (as in `GOTASAutoencoder`).
+    """
+    lags = coeffs.shape[2]
+    z = target_past[:, -lags:].flip(1).clamp(-1, 1)  # (b, l, i)
+    terms = [z]
+    if coeffs.shape[3] > 1:
+        terms.append(2 * z * z - 1)
+    for _ in range(3, coeffs.shape[3] + 1):
+        terms.append(2 * z * terms[-1] - terms[-2])
+    basis = torch.stack(terms, dim=-1)  # (b, l, i, d)
+    return torch.einsum("blid,ikld->bki", basis, coeffs)
+
+
 class GOTASWavelet(nn.Module):
     """Graph of per-component filters between all series.
 
@@ -79,6 +99,10 @@ class GOTASWavelet(nn.Module):
             `GOTAS`), the past `median` (robust to a failure inside the
             window), or `last`: the outputs on their last observed value
             and the inputs on their mean.
+        residual_kind: `mlp` or `chebyshev`, the explicit polynomial
+            NARX residual of `GOTASAutoencoder` on each output's own past.
+        residual_lags: Lags of the Chebyshev residual.
+        residual_degree: Degree of the Chebyshev residual.
         detail_limit: When `> 0`, the details of the past are limited to
             `± detail_limit` robust standard deviations of each window
             (median absolute deviation), which cuts sensor spikes scale
@@ -99,6 +123,9 @@ class GOTASWavelet(nn.Module):
         known_future_idx: tuple[int, ...] = DEFAULT_KNOWN_FUTURE,
         centre: str = "mean",
         detail_limit: float = 0.0,
+        residual_kind: str = "mlp",
+        residual_lags: int = 24,
+        residual_degree: int = 3,
     ) -> None:
         super().__init__()
         if centre not in CENTRES:
@@ -133,7 +160,19 @@ class GOTASWavelet(nn.Module):
         )
         self.bias = nn.Parameter(torch.zeros(n_targets))
         self.residual = None
-        if residual_hidden > 0:
+        self.residual_coeffs = None
+        if residual_kind not in {"mlp", "chebyshev"}:
+            raise ValueError(f"unknown residual_kind: {residual_kind!r}")
+        if residual_kind == "chebyshev" and residual_hidden > 0:
+            self.residual_coeffs = nn.Parameter(
+                torch.zeros(
+                    n_targets,
+                    output_window,
+                    min(residual_lags, self.past_len),
+                    residual_degree,
+                )
+            )
+        elif residual_hidden > 0:
             self.residual = nn.Sequential(
                 nn.Linear(self.past_len, residual_hidden),
                 nn.Tanh(),
@@ -220,7 +259,13 @@ class GOTASWavelet(nn.Module):
         self._last_linear = linear
         self._last_residual = None
         out = linear
-        if self.residual is not None:
+        if self.residual_coeffs is not None:
+            target_past = norm[:, : self.past_len, self.target_idx]
+            self._last_residual = chebyshev_residual(
+                target_past, self.residual_coeffs
+            )
+            out = linear + self._last_residual
+        elif self.residual is not None:
             target_past = norm[:, : self.past_len, self.target_idx]
             residual = self.residual(target_past.transpose(1, 2))
             self._last_residual = residual.transpose(1, 2)

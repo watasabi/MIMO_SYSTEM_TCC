@@ -82,6 +82,21 @@ VARIANTS: dict[str, dict] = {
     "chebyshev": {"model_kwargs": {"residual_kind": "chebyshev"}},
     # Repetições das variantes do GOTAS 3, só para gravar a parte
     # explicável (`explicavel_r2`), medida depois dessas triagens.
+    # GOTAS-AE sem atenção: todas as horas da janela com o mesmo peso.
+    "sem_atencao_falhas": {
+        "model_kwargs": {"attention": "mean"},
+        "failure_augment": True,
+    },
+    # GOTAS-ARX com wavelet (GOTAS-W) e o resíduo de Chebyshev do GOTAS-AE.
+    "chebyshev_falhas": {
+        "model_kwargs": {
+            "residual_kind": "chebyshev",
+            "residual_hidden": 1,
+            "residual_lags": 24,
+            "residual_degree": 3,
+        },
+        "failure_augment": True,
+    },
     "base_medido": {},
     "sem_balanco_falhas_medido": {
         "cfg": {"mass_balance_feature": False},

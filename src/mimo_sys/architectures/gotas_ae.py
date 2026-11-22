@@ -66,6 +66,8 @@ class GOTASAutoencoder(nn.Module):
             `r_i[k] = sum_{l,d} c[i, k, l, d] T_d(z_i(t - l))` over the
             last `residual_lags` centred values of output `i`.
         known_future_idx: Nodes whose future values are real inputs.
+        attention: `softmax` (learned weights over the window) or `mean`
+            (every hour weighs the same: the ablation without attention).
     """
 
     def __init__(  # noqa: PLR0913 - every knob is a config field
@@ -83,6 +85,7 @@ class GOTASAutoencoder(nn.Module):
         residual_kind: str = "mlp",
         residual_lags: int = 24,
         residual_degree: int = 3,
+        attention: str = "softmax",
         known_future_idx: tuple[int, ...] = DEFAULT_KNOWN_FUTURE,
     ) -> None:
         super().__init__()
@@ -117,6 +120,9 @@ class GOTASAutoencoder(nn.Module):
         self.attention_log: list[tuple[torch.Tensor, int]] | None = None
         self.residual = None
         self.residual_coeffs = None
+        if attention not in {"softmax", "mean"}:
+            raise ValueError(f"unknown attention: {attention!r}")
+        self.attention_kind = attention
         if residual_kind not in {"mlp", "chebyshev"}:
             raise ValueError(f"unknown residual_kind: {residual_kind!r}")
         if residual_kind == "chebyshev" and residual_hidden > 0:
@@ -161,6 +167,8 @@ class GOTASAutoencoder(nn.Module):
         )
         scores = torch.einsum("bmka,bmta->bmkt", query, keys)
         attention = torch.softmax(scores / math.sqrt(self.attention_dim), -1)
+        if self.attention_kind == "mean":
+            attention = torch.full_like(attention, 1.0 / attention.shape[-1])
         return latent, attention, u, mu
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
