@@ -111,7 +111,27 @@ continua no doc 13.
 
 ## 5. Decisões de conteúdo (não refazer)
 
-**Revisão de 20/11/2026 (vale sobre o que vem abaixo).** O **GOTAS** do
+**Revisão de 22/11/2026 (vale sobre tudo o que vem abaixo).** O modelo passou
+a se chamar **GOTA** (*Graph Operator for Transfer-function Autoencoder*, sem
+"Spectral"): é o `GOTASAutoencoder` com `attention="mean"` (a média das horas
+no lugar da atenção), busca do `gotas_aex`, previsões finais salvas como
+`gotas_sa` (`run_gotas_v2.py final gotas_sa gotas_aex sem_atencao_falhas
+<cenario>`). A atenção foi testada e dá o mesmo resultado na validação e no
+teste (a esparsidade já desligava o ramo); tirar a esparsidade piora o teste
+do `full` (0,834 → 0,808). A Figura 10 tem 7 etapas, com a GNN de cada banda
+em ampulheta. O teste foi aberto para a versão com atenção e depois para o
+GOTA, e o texto da metodologia diz isso. Decisões de texto do autor: o resumo
+cita só o ARMAX, sem a comparação com as árvores; nenhuma frase do tipo "sem
+diferença significativa" (o pós-hoc fica na tabela); a limitação diz que
+todos os modelos de comparação tiveram a mesma busca (30 tentativas por fold
+e cenário). Cabeçalho: Allan como orientador, Aron e Leandro dos Santos Coelho
+como coorientadores, escritos direto no `main.tex`. A análise exploratória
+detalhada (Figuras de coerência, polos, STL, variância por banda e a tabela de
+dependência) está no Apêndice B, e o pós-hoc e as variantes, no Apêndice C. A
+referência dos relatórios e figuras é `gotas_sa` (`report_cv_extended.py`,
+`figure_cv_results.py`).
+
+**Revisão de 20/11/2026.** O **GOTAS** do
 artigo agora é a versão final com *autoencoder*: *Graph Operator for
 Transfer-function **Autoencoder** in the Spectral domain*, no código
 `GOTASAutoencoder` com o nome `gotas_aex` (resíduo de Chebyshev, treino com
