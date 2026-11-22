@@ -7,7 +7,7 @@ combinação do nível do relatório (`report_cv_extended.model_runs`):
   do horizonte, média dos 5 folds de teste (cada fold na média das
   sementes);
 - `cv_serie_full_f5.pdf`: o teste do fold 5 no cenário `full`, medido e
-  previsto pelo GOTAS em previsões de 12 h sem sobreposição.
+  previsto pelo GOTA em previsões de 12 h sem sobreposição.
 
 Uso (da raiz do repo):
     .venv/bin/python notebooks/training/scripts/figure_cv_results.py
@@ -28,7 +28,7 @@ FIGURES = Path(__file__).resolve().parents[3] / "outputs" / "figures"
 WIDTH_IN = 6.3
 # Modelo -> (rótulo, cor, estilo).
 CURVES = {
-    "gotas_aex": ("GOTAS", "#c0392b", "-"),
+    "gotas_sa": ("GOTA", "#c0392b", "-"),
     "xgboost": ("XGBoost", "#1f4e79", "-"),
     "catboost": ("CatBoost", "#2e86c1", "--"),
     "gru": ("GRU", "#27ae60", ":"),
@@ -98,7 +98,7 @@ def figure_horizon(scenario: str) -> None:
 
 
 def figure_series(scenario: str = "full", fold: int = 5) -> None:
-    runs = model_runs("gotas_aex", scenario, fold)
+    runs = model_runs("gotas_sa", scenario, fold)
     true = runs[0]["test_true"]
     pred = np.mean([r["test_pred"] for r in runs], axis=0)
     start = FOLDS[fold - 1].val_end

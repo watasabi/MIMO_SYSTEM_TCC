@@ -67,10 +67,11 @@ FOLD_CSV = OUT / "report_por_fold.csv"
 ZERO_GUARD = 1e-9
 # Modelos buscados mais o GOTAS 3 (`docs/19`), treinado por `run_gotas_v2.py
 # final` com as previsões no mesmo formato.
-MODELS = (*SEARCHED, "gotas3")
-# Referência do pós-hoc: o GOTAS final (GOTAS-AE explícito, `docs/19`),
-# treinado por `run_gotas_v2.py final gotas_aex gotas_aex falhas_simuladas`.
-REFERENCE = "gotas_aex"
+MODELS = (*SEARCHED, "gotas3", "gotas_sa")
+# Referência do pós-hoc: o GOTA final (GOTAS-AE explícito com a média no
+# lugar da atenção), treinado por
+# `run_gotas_v2.py final gotas_sa gotas_aex sem_atencao_falhas <cenario>`.
+REFERENCE = "gotas_sa"
 VARIANCE_GUARD = 1e-12
 
 
