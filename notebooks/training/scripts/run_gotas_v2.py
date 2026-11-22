@@ -97,6 +97,17 @@ VARIANTS: dict[str, dict] = {
         },
         "failure_augment": True,
     },
+    # Sem a regularização esparsa (rho = 0): o ramo do autoencoder pode
+    # ler o passado cruzado; com a média ou com a atenção.
+    "sem_esparsidade_falhas": {
+        "model_kwargs": {"attention": "mean"},
+        "cfg": {"message_l1_weight": 0.0},
+        "failure_augment": True,
+    },
+    "atencao_sem_esparsidade_falhas": {
+        "cfg": {"message_l1_weight": 0.0},
+        "failure_augment": True,
+    },
     "base_medido": {},
     "sem_balanco_falhas_medido": {
         "cfg": {"mass_balance_feature": False},
