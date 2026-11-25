@@ -111,6 +111,22 @@ continua no doc 13.
 
 ## 5. Decisões de conteúdo (não refazer)
 
+**Revisão de 25/11/2026 (sugestões do Leandro dos S. Coelho).** Entraram a
+tabela dos hiperparâmetros escolhidos (`tab:hiper`, logo depois da
+`tab:busca`), o Friedman + Nemenyi (Eq. `eq:friedman`, Figura `fig:cd`) e o
+diagnóstico dos resíduos de um passo (Eqs. `eq:correlacao` e `eq:ljungbox`,
+Tabela `tab:residuos`, Figuras `fig:res_acf` e `fig:res_ccf`) nos resultados,
+e a média e a normalidade no Apêndice D (`tab:normalidade`, `fig:qq`). Tudo
+vem de `notebooks/training/scripts/report_residuals_stats.py`
+(`outputs/cv/report_residuos.{txt,json}`), que também grava as figuras em
+`imagens/`. Números principais: Friedman χ² = 52,7, p = 2·10⁻⁷, CD = 5,27;
+posições médias GOTA 2,8, CatBoost 3,1, XGBoost 3,2; Ljung-Box rejeita o
+ruído branco em todos os modelos; o resíduo do GOTA tem ACF(1) de 0,51 na
+vazão e se correlaciona com a bomba 1 em τ≈0 (ganhos diretos sem dinâmica).
+Variantes que tentaram corrigir isso (FIR, ARX, sazonal, SSM, KAN,
+imputação) não ganharam na validação e ficaram fora do artigo, a pedido do
+autor (`outputs/autoresearch/gota/final_report.md`).
+
 **Revisão de 22/11/2026 (vale sobre tudo o que vem abaixo).** O modelo passou
 a se chamar **GOTA** (*Graph Operator for Transfer-function Autoencoder*, sem
 "Spectral"): é o `GOTASAutoencoder` com `attention="mean"` (a média das horas
