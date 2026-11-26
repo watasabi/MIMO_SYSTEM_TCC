@@ -15,7 +15,7 @@ do retreino (`outputs/cv/preds_setpoint`, semente 42).
 
 Saídas: `outputs/cv/report_setpoint_stats.{json,txt}`, figuras em
 `outputs/cv/figuras/residuos_setpoint/` e as do artigo (cenário
-`sp_full_h12`) em `overleaf/imagens/`.
+`sp_full_h12`) em `outputs/cv/figuras/artigo_setpoint/`.
 
 Uso (da raiz do repo):
     uv run --extra ml --extra tune --extra boost python \
@@ -34,7 +34,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 
 import report_residuals_stats as rrs  # noqa: E402
-from figure_style import ARTICLE_IMAGES, apply_style  # noqa: E402
+from figure_style import apply_style  # noqa: E402
 from report_cv_extended import BAD, FOLDS, N_FOLDS, OUT, RAW  # noqa: E402
 from run_cv_benchmark import _blend_weights, _split  # noqa: E402, PLC2701
 from scipy import stats  # noqa: E402
@@ -57,6 +57,8 @@ SCENARIOS = (
 FOCUS = ("gotas_aex", "xgboost", "catboost")
 ARTICLE_SCENARIO = "sp_full_h12"
 FIGS = OUT / "figuras" / "residuos_setpoint"
+# figuras no estilo do artigo; quem edita o artigo as copia para `imagens/`
+ARTICLE_IMAGES = OUT / "figuras" / "artigo_setpoint"
 REPORT = OUT / "report_setpoint_stats.json"
 TABLE = OUT / "report_setpoint_stats.txt"
 
@@ -195,6 +197,7 @@ def residual_row(e1: np.ndarray, u1: np.ndarray, eh: np.ndarray) -> dict:
 
 def main() -> None:  # noqa: PLR0914
     FIGS.mkdir(parents=True, exist_ok=True)
+    ARTICLE_IMAGES.mkdir(parents=True, exist_ok=True)
     report: dict = {}
     lines: list[str] = []
 
