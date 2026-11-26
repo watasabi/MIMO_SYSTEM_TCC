@@ -6,7 +6,17 @@ modelo × cenário × fold com a semente 42 e os hiperparâmetros do rastreio
 (`docs/resultados/setpoint_ranking_final_rastreio.csv`), e grava as
 previsões de validação e teste em
 `outputs/cv/preds_setpoint/{modelo}_{cenario}_f{fold}_s42.npz`, no mesmo
-formato de `outputs/cv/preds`.
+formato de `outputs/cv/preds`, e o modelo treinado em
+`outputs/cv/models_setpoint/{modelo}_{cenario}_f{fold}_s42.pt`.
+
+O `.pt` guarda `model` (a rede, já em CPU e em `eval`, ou o booster),
+`preprocessor`, `config` (o `TrainConfig`), `params` e, nas redes,
+`state_dict`. Para carregar:
+    torch.load(caminho, weights_only=False)
+
+Os hiperparâmetros da rodada rápida vêm da busca antiga, que tinha opções
+que saíram do espaço atual (ex.: `latent_dim=8`); por isso a tentativa
+fixa aceita qualquer valor gravado.
 
 Também confere o R² de teste do retreino contra o R² da semente 42 no
 jsonl de origem (`preds_setpoint/conferencia.jsonl`). Jobs já gravados
@@ -29,14 +39,34 @@ from pathlib import Path
 import numpy as np
 import optuna
 import run_setpoint as rs
+import torch
 
 ROOT = Path(__file__).resolve().parents[3]
 TRACE = ROOT / "docs/resultados/setpoint_ranking_final_rastreio.csv"
 PREDS = rs.OUT / "preds_setpoint"
+MODELS = rs.OUT / "models_setpoint"
 CHECK = PREDS / "conferencia.jsonl"
 SEED = 42
 # os que entram no diagnóstico dos resíduos: os 5 primeiros e o CatBoost
 DEFAULT = "gotas_aex,gotas_aex_att,xgboost,gota_rx,gotas_a,catboost"
+
+
+class RecordedTrial(optuna.trial.FixedTrial):
+    """Tentativa fixa que aceita valores fora da lista de opções atual."""
+
+    def suggest_categorical(self, name: str, choices: object) -> object:
+        return self.params[name] if name in self.params else choices[0]
+
+
+def capture_model(store: dict) -> None:
+    """Faz o `bench.evaluate` guardar a rede e o pré-processador em `store`."""
+    original = rs.bench.evaluate
+
+    def evaluate(cfg: object, net: object, pp: object, splits: tuple) -> dict:
+        store.update(config=cfg, model=net, preprocessor=pp)
+        return original(cfg, net, pp, splits)
+
+    rs.bench.evaluate = evaluate
 
 
 def reference_r2(path: str, model: str, scenario: str, fold: int) -> list:
@@ -61,6 +91,9 @@ def main() -> None:  # noqa: PLR0914
     models = args.modelos.split(",")
     scenarios = args.cenarios.split(",")
     PREDS.mkdir(parents=True, exist_ok=True)
+    MODELS.mkdir(parents=True, exist_ok=True)
+    trained: dict = {}
+    capture_model(trained)
     optuna.logging.set_verbosity(optuna.logging.WARNING)
 
     rows = [
@@ -72,12 +105,20 @@ def main() -> None:  # noqa: PLR0914
     rows = rows[shard - 1 :: n_shards]
     for i, r in enumerate(rows, 1):
         model, scenario, fold = r["chave"], r["cenario"], int(r["fold"])
-        out = PREDS / f"{model}_{scenario}_f{fold}_s{SEED}.npz"
-        if out.exists():
+        name = f"{model}_{scenario}_f{fold}_s{SEED}"
+        out = PREDS / f"{name}.npz"
+        if out.exists() and (MODELS / f"{name}.pt").exists():
             continue
         t0 = time.time()
-        trial = optuna.trial.FixedTrial(json.loads(r["melhores_params"]))
-        arrays = rs.fit(model, scenario, fold, trial, SEED, ("val", "test"))
+        params = json.loads(r["melhores_params"])
+        trained.clear()
+        arrays = rs.fit(
+            model, scenario, fold, RecordedTrial(params), SEED, ("val", "test")
+        )
+        net = trained.get("model")
+        if isinstance(net, torch.nn.Module):
+            trained["state_dict"] = net.state_dict()
+        torch.save({**trained, "params": params}, MODELS / f"{name}.pt")
         np.savez(out, **arrays)
         r2 = rs.test_r2(arrays, scenario, fold)
         ref = reference_r2(r["resultados"], model, scenario, fold)
