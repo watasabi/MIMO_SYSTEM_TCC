@@ -16,7 +16,8 @@ O `.pt` guarda `model` (a rede, já em CPU e em `eval`, ou o booster),
 
 Os hiperparâmetros da rodada rápida vêm da busca antiga, que tinha opções
 que saíram do espaço atual (ex.: `latent_dim=8`); por isso a tentativa
-fixa aceita qualquer valor gravado.
+fixa aceita qualquer valor gravado. O patience segue a rodada de origem:
+25 na rápida e 10 na do Optuna.
 
 Também confere o R² de teste do retreino contra o R² da semente 42 no
 jsonl de origem (`preds_setpoint/conferencia.jsonl`). Jobs já gravados
@@ -55,7 +56,9 @@ class RecordedTrial(optuna.trial.FixedTrial):
     """Tentativa fixa que aceita valores fora da lista de opções atual."""
 
     def suggest_categorical(self, name: str, choices: object) -> object:
-        return self.params[name] if name in self.params else choices[0]
+        # `self.params` só tem os já sugeridos; os dados vêm em `_params`
+        self._suggested_params[name] = self._params[name]
+        return self._params[name]
 
 
 def capture_model(store: dict) -> None:
@@ -111,6 +114,8 @@ def main() -> None:  # noqa: PLR0914
             continue
         t0 = time.time()
         params = json.loads(r["melhores_params"])
+        # a rodada rápida treinou com patience 25; a do Optuna, com 10
+        rs.BASE["patience"] = 25 if r["caminho"] == "rapido" else rs.PATIENCE
         trained.clear()
         arrays = rs.fit(
             model, scenario, fold, RecordedTrial(params), SEED, ("val", "test")
