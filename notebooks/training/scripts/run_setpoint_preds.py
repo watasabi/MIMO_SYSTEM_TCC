@@ -26,7 +26,7 @@ são pulados, então dá para interromper e retomar.
 Uso (da raiz do repo):
     uv run --extra ml --extra tune --extra boost python \
         notebooks/training/scripts/run_setpoint_preds.py \
-        [--modelos a,b] [--cenarios x,y] [--shard i/n]
+        [--modelos a,b] [--cenarios x,y] [--shard i/n] [--sementes 42,43]
 """
 
 from __future__ import annotations
@@ -72,14 +72,16 @@ def capture_model(store: dict) -> None:
     rs.bench.evaluate = evaluate
 
 
-def reference_r2(path: str, model: str, scenario: str, fold: int) -> list:
+def reference_r2(
+    path: str, model: str, scenario: str, fold: int, seed: int
+) -> list:
     """R² de teste da semente 42 no jsonl de origem."""
     for row in map(json.loads, Path(path).open(encoding="utf-8")):
         if (row["modelo"], row["cenario"], row["fold"], row["semente"]) == (
             model,
             scenario,
             fold,
-            SEED,
+            seed,
         ):
             return row["r2"]
     return []
@@ -90,6 +92,7 @@ def main() -> None:  # noqa: PLR0914
     parser.add_argument("--modelos", default=DEFAULT)
     parser.add_argument("--cenarios", default=",".join(rs.NEW))
     parser.add_argument("--shard", default="1/1")
+    parser.add_argument("--sementes", default=str(SEED))
     args = parser.parse_args()
     models = args.modelos.split(",")
     scenarios = args.cenarios.split(",")
@@ -104,11 +107,13 @@ def main() -> None:  # noqa: PLR0914
         for r in csv.DictReader(TRACE.open(encoding="utf-8"))
         if r["chave"] in models and r["cenario"] in scenarios
     ]
+    seeds = [int(x) for x in args.sementes.split(",")]
+    jobs = [(r, seed) for r in rows for seed in seeds]
     shard, n_shards = map(int, args.shard.split("/"))
-    rows = rows[shard - 1 :: n_shards]
-    for i, r in enumerate(rows, 1):
+    jobs = jobs[shard - 1 :: n_shards]
+    for i, (r, seed) in enumerate(jobs, 1):
         model, scenario, fold = r["chave"], r["cenario"], int(r["fold"])
-        name = f"{model}_{scenario}_f{fold}_s{SEED}"
+        name = f"{model}_{scenario}_f{fold}_s{seed}"
         out = PREDS / f"{name}.npz"
         if out.exists() and (MODELS / f"{name}.pt").exists():
             continue
@@ -118,7 +123,7 @@ def main() -> None:  # noqa: PLR0914
         rs.BASE["patience"] = 25 if r["caminho"] == "rapido" else rs.PATIENCE
         trained.clear()
         arrays = rs.fit(
-            model, scenario, fold, RecordedTrial(params), SEED, ("val", "test")
+            model, scenario, fold, RecordedTrial(params), seed, ("val", "test")
         )
         net = trained.get("model")
         if isinstance(net, torch.nn.Module):
@@ -126,11 +131,12 @@ def main() -> None:  # noqa: PLR0914
         torch.save({**trained, "params": params}, MODELS / f"{name}.pt")
         np.savez(out, **arrays)
         r2 = rs.test_r2(arrays, scenario, fold)
-        ref = reference_r2(r["resultados"], model, scenario, fold)
+        ref = reference_r2(r["resultados"], model, scenario, fold, seed)
         row = {
             "modelo": model,
             "cenario": scenario,
             "fold": fold,
+            "semente": seed,
             "r2": r2,
             "r2_tabela": ref,
             "dif_max": max(abs(a - b) for a, b in zip(r2, ref, strict=True))
@@ -138,7 +144,7 @@ def main() -> None:  # noqa: PLR0914
             else None,
             "segundos": round(time.time() - t0, 1),
         }
-        print(f"[{i}/{len(rows)}]", row, flush=True)
+        print(f"[{i}/{len(jobs)}]", row, flush=True)
         with CHECK.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row) + "\n")
 
