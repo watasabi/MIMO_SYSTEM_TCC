@@ -309,6 +309,80 @@ def test_previsao_em_producao_e_causal_e_exata(
     np.testing.assert_allclose(forecast(received), reference, atol=EXACT)
 
 
+@pytest.mark.parametrize("known", [("freq_b1", "freq_b2", "freq_b3"), None])
+def test_setpoint_so_le_a_entrada_em_t_mais_h(
+    mlflow_tmp: None, known: tuple[str, ...] | None
+) -> None:
+    """No modo setpoint, só o valor das entradas em `t + H` conta.
+
+    Perturbar as entradas conhecidas nas horas `t+1 .. t+H-1` (e tudo
+    o que não é conhecido) não muda a previsão; mudar o valor em
+    `t + H` muda.
+    """
+    import torch  # noqa: PLC0415
+
+    from mimo_sys.training.train import (  # noqa: PLC0415
+        TrainConfig,
+        derive_columns,
+        known_columns,
+        setpoint_columns,
+        target_layout,
+        train,
+    )
+
+    cfg = TrainConfig(
+        model="gotas_aex",
+        model_kwargs={"residual_hidden": 1, "residual_kind": "chebyshev"},
+        input_window=48,
+        output_window=6,
+        future_exog=True,
+        future_known=known or tuple(INPUT_COLS),
+        future_known_mode="setpoint",
+        mass_balance_feature=True,
+        cascade_weight=0.5,
+        max_epochs=1,
+        accelerator="cpu",
+        experiment="test",
+        save=False,
+    )
+    result = train(cfg)
+    torch_model = result.module.model.cpu().eval()
+    # Pesos nulos esconderiam a dependência do setpoint.
+    with torch.no_grad():
+        torch_model.direct.fill_(0.1)
+    splits = load_splits(cfg.data_prefix)
+    raw = np.concatenate([splits["train"], splits["val"], splits["test"]])
+    t0, h = len(raw) - 100, cfg.output_window
+    known_idx, sp_idx = known_columns(cfg), setpoint_columns(cfg)
+    assert sp_idx == known_idx
+
+    def forecast(rows: np.ndarray) -> np.ndarray:
+        derived = derive_columns(cfg, rows, splits["train"])
+        return forecast_at_origin(
+            torch_model,
+            result.preprocessor,
+            derived[:t0],
+            derived[t0 : t0 + h, known_idx],
+            known_idx=known_idx,
+            input_window=cfg.input_window,
+            output_window=h,
+            layout=target_layout(cfg),
+            setpoint_idx=sp_idx,
+        )
+
+    reference = forecast(raw)
+    assert np.isfinite(reference).all()
+    perturbed = raw.copy()
+    perturbed[t0 : t0 + h - 1] += RNG.normal(0, 100, (h - 1, raw.shape[1]))
+    unknown = [c for c in range(raw.shape[1]) if c not in sp_idx]
+    perturbed[t0 + h - 1 :, unknown] += 100
+    np.testing.assert_allclose(forecast(perturbed), reference, atol=EXACT)
+
+    moved = raw.copy()
+    moved[t0 + h - 1, sp_idx] += 10
+    assert not np.allclose(forecast(moved), reference)
+
+
 def test_clean_train_tira_janelas_com_falha_no_alvo() -> None:
     """Nenhum alvo de treino contém falha; a entrada fica interpolada.
 
@@ -358,3 +432,29 @@ def test_fit_level_blend_recupera_pesos_conhecidos() -> None:
     # truth == blended exactly when the cascade/direct errors cancel:
     fitted = fit_level_blend(blended, direct, cascade)
     np.testing.assert_allclose(fitted, weights, atol=EXACT)
+
+
+@pytest.mark.parametrize("name", ["lstm", "gru", "gotas_ss", "gotas_a"])
+def test_setpoint_wrapper_leva_u_t_mais_h_aos_primeiros_passos(
+    name: str,
+) -> None:
+    """Sem o wrapper, o passo 1 não vê `u(t+H)`; com ele, vê."""
+    import torch  # noqa: PLC0415
+
+    from mimo_sys.training.data import N_NODES, TARGET_IDX  # noqa: PLC0415
+    from mimo_sys.training.setpoint import (  # noqa: PLC0415
+        SetpointGainWrapper,
+    )
+    from mimo_sys.training.train import build_model  # noqa: PLC0415
+
+    past, h, pumps = 48, 6, [0, 1, 2]
+    kwargs = {"known_future_idx": tuple(pumps)} if "gotas" in name else {}
+    torch.manual_seed(0)
+    model = build_model(name, past + h, h, N_NODES, TARGET_IDX, **kwargs)
+    wrapped = SetpointGainWrapper(model, past, h, len(TARGET_IDX), pumps)
+    with torch.no_grad():
+        wrapped.gain.fill_(0.1)
+    for net, sees in ((model, False), (wrapped, True)):
+        x = torch.randn(2, past + h, N_NODES, requires_grad=True)
+        (grad,) = torch.autograd.grad(net(x)[:, 0].sum(), x)
+        assert bool(grad[:, -1, pumps].abs().sum() > 0) is sees

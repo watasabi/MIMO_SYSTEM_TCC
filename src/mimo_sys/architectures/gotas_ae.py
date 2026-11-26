@@ -44,6 +44,7 @@ __all__ = ["GOTASAutoencoder"]
 
 DEFAULT_KNOWN_FUTURE = (0, 1, 2, 3)
 ANCHORS = ("mean", "last")
+SEASON = 24
 
 
 class GOTASAutoencoder(nn.Module):
@@ -68,6 +69,22 @@ class GOTASAutoencoder(nn.Module):
         known_future_idx: Nodes whose future values are real inputs.
         attention: `softmax` (learned weights over the window) or `mean`
             (every hour weighs the same: the ablation without attention).
+        setpoint: The known inputs are only given at the last horizon
+            row (setpoint for `t + H`): every step `k` reads that value,
+            with its own direct gain `D_k`.
+        input_lags: Extra FIR taps on the known inputs: step `k` also
+            reads `u(t+k-l)`, `l = 1..input_lags` (past inputs from the
+            window when `l > k`). 0 keeps the static `D u(t+k)`.
+        ar_lags: Linear gains from the last `ar_lags` centred values of
+            every output into every output, per step (cross ARX).
+        seasonal: Linear gains from `y_j(t+k-24)` into `y_i(t+k)`.
+        ridge: L2 weight on the FIR, ARX and seasonal terms
+            (`ridge_penalty`, added to the loss by the forecaster).
+
+    The FIR, ARX and seasonal terms are linear, so `equation` reads
+    them as any other gain, and they stay out of `group_l1`: the
+    sparsity does not erase recent or seasonal lags (GOTA-RX,
+    `outputs/autoresearch/gota/final_report.md`).
     """
 
     def __init__(  # noqa: PLR0913 - every knob is a config field
@@ -87,6 +104,11 @@ class GOTASAutoencoder(nn.Module):
         residual_degree: int = 3,
         attention: str = "softmax",
         known_future_idx: tuple[int, ...] = DEFAULT_KNOWN_FUTURE,
+        setpoint: bool = False,
+        input_lags: int = 0,
+        ar_lags: int = 0,
+        seasonal: bool = False,
+        ridge: float = 0.0,
     ) -> None:
         super().__init__()
         if anchor not in ANCHORS:
@@ -111,8 +133,30 @@ class GOTASAutoencoder(nn.Module):
         self.query_state = nn.Parameter(torch.randn(m, a, d) / math.sqrt(d))
         self.query_step = nn.Parameter(0.1 * torch.randn(m, output_window, a))
         self.decoder = nn.Parameter(0.1 * torch.randn(m, n_t, d))
-        self.direct = nn.Parameter(torch.zeros(n_t, n_k))
+        self.setpoint = setpoint
+        self.direct = nn.Parameter(
+            torch.zeros(output_window, n_t, n_k)
+            if setpoint
+            else torch.zeros(n_t, n_k)
+        )
         self.bias = nn.Parameter(torch.zeros(n_t))
+        k_out = output_window
+        self.ridge = ridge
+        self.input_fir = (
+            nn.Parameter(torch.zeros(k_out, n_t, n_k, input_lags))
+            if input_lags > 0 and n_k > 0
+            else None
+        )
+        self.ar = (
+            nn.Parameter(torch.zeros(k_out, n_t, n_t, ar_lags))
+            if ar_lags > 0
+            else None
+        )
+        if seasonal and self.past_len < SEASON:
+            raise ValueError(f"seasonal needs a window of {SEASON} h")
+        self.seasonal = (
+            nn.Parameter(torch.zeros(k_out, n_t, n_t)) if seasonal else None
+        )
         # Extraction (`equation`): a fixed `(m, K, τ)` attention replaces
         # the computed one, and `attention_log` collects the attention of
         # every forward pass (sum over the batch, count).
@@ -156,6 +200,8 @@ class GOTASAutoencoder(nn.Module):
             comps = centred.unsqueeze(-1)
         latent = torch.einsum("btnm,mdn->bmtd", comps, self.encoder)
         known = x[:, self.past_len :, self.known_idx]
+        if self.setpoint:
+            known = known[:, -1:].expand(-1, self.output_window, -1)
         u = known - mu[:, :, self.known_idx]  # (b, K, n_k)
         keys = torch.einsum("bmtd,mad->bmta", latent, self.key)
         keys += self.position.unsqueeze(0)
@@ -180,8 +226,13 @@ class GOTASAutoencoder(nn.Module):
             self.attention_log.append((attention.detach().sum(0), len(x)))
         context = torch.einsum("bmkt,bmtd->bmkd", attention, latent)
         out = torch.einsum("bmkd,mid->bki", context, self.decoder)
-        out = out + u @ self.direct.T + self.bias
+        if self.setpoint:
+            out += torch.einsum("bkn,kin->bki", u, self.direct)
+        else:
+            out += u @ self.direct.T
+        out += self.bias
         target_past = past[..., self.target_idx] - mu[..., self.target_idx]
+        out += self._linear_lags(past, u, mu, target_past)
         if self.residual_coeffs is not None:
             out += self._chebyshev_residual(target_past)
         elif self.residual is not None:
@@ -193,6 +244,42 @@ class GOTASAutoencoder(nn.Module):
             target = past[..., self.target_idx]
             return out + target[:, -1:]
         return out + mu[:, :, self.target_idx]
+
+    def _linear_lags(
+        self,
+        past: torch.Tensor,
+        u: torch.Tensor,
+        mu: torch.Tensor,
+        target_past: torch.Tensor,
+    ) -> torch.Tensor | float:
+        """FIR on the inputs, cross ARX and seasonal lag, `(b, K, i)`."""
+        out: torch.Tensor | float = 0.0
+        k_out, p = self.output_window, self.past_len
+        steps = torch.arange(k_out, device=past.device)
+        if self.input_fir is not None:
+            # Centred inputs over window + horizon: `u` of step `k` sits
+            # at `p + k`, its lag `l` at `p + k - l`.
+            seq = torch.cat(
+                [past[..., self.known_idx] - mu[..., self.known_idx], u], 1
+            )
+            lags = torch.arange(
+                1, self.input_fir.shape[-1] + 1, device=seq.device
+            )
+            taps = seq[:, p + steps[:, None] - lags[None, :]]  # (b,K,L,q)
+            out += torch.einsum("bklq,kiql->bki", taps, self.input_fir)
+        if self.ar is not None:
+            recent = target_past[:, -self.ar.shape[-1] :].flip(1)
+            out += torch.einsum("blj,kijl->bki", recent, self.ar)
+        if self.seasonal is not None:
+            season = target_past[:, p - SEASON + steps]  # (b, K, j)
+            out += torch.einsum("bkj,kij->bki", season, self.seasonal)
+        return out
+
+    def ridge_penalty(self) -> torch.Tensor:
+        """`ridge` times the squared norm of the FIR, ARX and seasonal."""
+        terms = (self.input_fir, self.ar, self.seasonal)
+        total = sum(t.pow(2).sum() for t in terms if t is not None)
+        return self.ridge * torch.as_tensor(total, device=self.bias.device)
 
     def _chebyshev_residual(self, target_past: torch.Tensor) -> torch.Tensor:
         """`(b, K, i)` explicit polynomial correction, as in `GOTAS`."""

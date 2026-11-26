@@ -30,11 +30,17 @@ from mimo_sys.training.mass_balance_cascade import (
 )
 from mimo_sys.training.output_heads import PerOutputHeadWrapper
 from mimo_sys.training.scalers import RevINWrapper
+from mimo_sys.training.setpoint import SetpointGainWrapper
 
 # Seasonal period (h) of the inflow guess when it is not a known input.
 SEASON = 24
 
-_WRAPPERS = (RevINWrapper, LeakyIntegratorWrapper, PerOutputHeadWrapper)
+_WRAPPERS = (
+    RevINWrapper,
+    LeakyIntegratorWrapper,
+    PerOutputHeadWrapper,
+    SetpointGainWrapper,
+)
 
 
 def build_optimizer(
@@ -241,6 +247,7 @@ class Forecaster(L.LightningModule):
             self.output_weights = None
         # One collection per stage: sharing state across stages mixes
         # their epoch aggregates.
+        self._epoch_sums: dict[str, dict] = {}
         self.train_metrics = _stage_metrics()
         self.val_metrics = _stage_metrics()
         self.test_metrics = _stage_metrics()
@@ -285,6 +292,8 @@ class Forecaster(L.LightningModule):
             ),
         ):
             aux += hp.message_l1_weight * core.group_l1()
+        if isinstance(core, GOTASAutoencoder) and core.ridge > 0:
+            aux += core.ridge_penalty()
         if hp.backcast_weight > 0 and isinstance(core, (StemGNN, GOTAS)):
             aux += hp.backcast_weight * core.backcast_loss(seen)
         return aux
@@ -353,13 +362,6 @@ class Forecaster(L.LightningModule):
                 ]
             )
             loss = self.uncertainty(per_output)
-            self.log_dict(
-                {
-                    f"{stage}_uncertainty_weight_{i}": w
-                    for i, w in enumerate(self.uncertainty.weights())
-                },
-                on_epoch=True,
-            )
         elif self.output_weights is not None:
             per_output = torch.stack(
                 [
@@ -378,11 +380,11 @@ class Forecaster(L.LightningModule):
             lam = self.hparams.component_loss_weight
             comp_loss = self.loss_fn(comp_pred, y_comp)
             loss = lam * loss + (1 - lam) * comp_loss
-            self.log(f"{stage}_component_loss", comp_loss, on_epoch=True)
+            self._record(stage, "component_loss", comp_loss, len(x))
         if aux_pred is not None:
             aux_loss = self.loss_fn(aux_pred, y_aux)
             loss += aux_loss
-            self.log(f"{stage}_aux_loss", aux_loss, on_epoch=True)
+            self._record(stage, "aux_loss", aux_loss, len(x))
         if self.spectral is not None:
             loss += self.hparams.spectral_weight * self.spectral(pred, y)
         if self.hparams.flow_integral_weight > 0:
@@ -422,17 +424,56 @@ class Forecaster(L.LightningModule):
                 cascade_nivel, y[..., hp.cascade_nivel_idx]
             )
             loss += hp.cascade_weight * cascade_loss
-            self.log(f"{stage}_cascade_loss", cascade_loss, on_epoch=True)
+            self._record(stage, "cascade_loss", cascade_loss, len(x))
         if training:
             loss += self._aux_loss(x)
 
         metrics = getattr(self, f"{stage}_metrics")
-        metrics.update(pred.reshape(-1), y.reshape(-1))
-        self.log(f"{stage}_loss", loss, prog_bar=True, on_epoch=True)
-        self.log_dict(
-            {f"{stage}_{k}": v for k, v in metrics.items()}, on_epoch=True
-        )
+        metrics.update(pred.detach().reshape(-1), y.reshape(-1))
+        self._record(stage, "loss", loss, len(x))
         return loss
+
+    def _record(
+        self, stage: str, name: str, value: torch.Tensor, n: int
+    ) -> None:
+        """Accumulate a batch value; logged once per epoch (`_flush`).
+
+        `self.log` per step cost ~30 % of a small model's training time
+        (Lightning's bookkeeping), so the steps only add to a running,
+        batch-size-weighted sum on the device.
+        """
+        sums = self._epoch_sums.setdefault(stage, {})
+        total, count = sums.get(name, (0.0, 0))
+        sums[name] = (total + value.detach() * n, count + n)
+
+    def _flush(self, stage: str) -> None:
+        """Log the epoch means, the stage metrics and the loss weights."""
+        sums = self._epoch_sums.pop(stage, {})
+        logs = {f"{stage}_{k}": t / n for k, (t, n) in sums.items() if n}
+        metrics = getattr(self, f"{stage}_metrics")
+        if sums:  # some batch ran, so the metrics were updated
+            logs.update(
+                {f"{stage}_{k}": v for k, v in metrics.compute().items()}
+            )
+        metrics.reset()
+        if self.uncertainty is not None:
+            logs.update(
+                {
+                    f"{stage}_uncertainty_weight_{i}": w
+                    for i, w in enumerate(self.uncertainty.weights())
+                }
+            )
+        if logs:
+            self.log_dict(logs, prog_bar=False)
+
+    def on_train_epoch_end(self) -> None:
+        self._flush("train")
+
+    def on_validation_epoch_end(self) -> None:
+        self._flush("val")
+
+    def on_test_epoch_end(self) -> None:
+        self._flush("test")
 
     def training_step(
         self, batch: tuple[torch.Tensor, torch.Tensor], batch_idx: int

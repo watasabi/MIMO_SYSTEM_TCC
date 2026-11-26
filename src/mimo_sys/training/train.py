@@ -118,6 +118,7 @@ from mimo_sys.training.losses import (
 from mimo_sys.training.mass_balance_cascade import fit_mass_balance
 from mimo_sys.training.output_heads import PerOutputHeadWrapper
 from mimo_sys.training.scalers import RevINMode, RevINWrapper
+from mimo_sys.training.setpoint import SetpointGainWrapper
 
 ARCHITECTURES: dict[str, type[nn.Module]] = {
     "mpnn": MPNNForecaster,
@@ -134,12 +135,17 @@ ARCHITECTURES: dict[str, type[nn.Module]] = {
     "gotas_ae": GOTASAutoencoder,
     # GOTAS-AE with the explicit Chebyshev residual only (`docs/19`).
     "gotas_aex": GOTASAutoencoder,
+    # GOTA com FIR, ARX e lag sazonal sob L2 (autoresearch, 2026-11-25).
+    "gota_rx": GOTASAutoencoder,
     "mlp": MLPForecaster,
     "lstm": LSTMForecaster,
     "gru": GRUForecaster,
 }
 
 # Models with a horizon mask of known future inputs.
+# Step `k` of these reads only horizon rows `<= k`: in the setpoint
+# mode they get `SetpointGainWrapper` to see `u(t+H)` at every step.
+SETPOINT_BLIND = {"gotas_w", "gotas_lpv", "gotas_a", "gotas_ss", "lstm", "gru"}
 GOTAS_FAMILY = {
     "gotas",
     "gotas_w",
@@ -148,6 +154,7 @@ GOTAS_FAMILY = {
     "gotas_ss",
     "gotas_ae",
     "gotas_aex",
+    "gota_rx",
 }
 
 Decomposition = Literal["atrous", "ewt", "seasonal24"]
@@ -240,6 +247,9 @@ class TrainConfig:
     cascade_weight: float = 0.0
     future_exog: bool = False
     future_known: tuple[str, ...] = tuple(INPUT_COLS)
+    # `trajectory`: every hour t+1..t+H of the `future_known` inputs is
+    # known; `setpoint`: only their value at t+H (the operator's target).
+    future_known_mode: str = "trajectory"
     # Output decomposition (`docs/changes/2026-10-22-decomposicao-saidas.md`):
     # causal components of each output appended as nodes; the model
     # predicts them and the outputs are their exact sum.
@@ -476,6 +486,22 @@ def target_layout(cfg: TrainConfig) -> TargetLayout:
     )
 
 
+def setpoint_columns(cfg: TrainConfig) -> list[int]:
+    """Known inputs given only at `t + H` (`future_known_mode`)."""
+    if cfg.future_known_mode == "trajectory":
+        return []
+    return [INPUT_COLS.index(c) for c in cfg.future_known]
+
+
+def inflow_trajectory_known(cfg: TrainConfig) -> bool:
+    """Every hour of the future `vazao_entrada` is known."""
+    return (
+        cfg.future_exog
+        and "vazao_entrada" in cfg.future_known
+        and cfg.future_known_mode == "trajectory"
+    )
+
+
 def known_columns(cfg: TrainConfig) -> list[int]:
     """Columns known in the horizon: `cfg.future_known` inputs, plus
     the known components of the layout (the seasonal base `y(t-24)`,
@@ -586,7 +612,7 @@ def _windows(  # noqa: PLR0914 - linear on purpose
         windows["train"] = tuple(a[keep] for a in windows["train"])
     for name, (X, y) in windows.items():
         X_seen = (
-            with_future_exog(X, y, known_columns(cfg))
+            with_future_exog(X, y, known_columns(cfg), setpoint_columns(cfg))
             if cfg.future_exog
             else X
         )
@@ -618,8 +644,12 @@ def train(  # noqa: PLR0912, PLR0914, PLR0915 - linear on purpose
             "output decomposition supports none of augment/mixup/revin/"
             "leaky integrator/per-output heads"
         )
+    if cfg.future_known_mode not in {"trajectory", "setpoint"}:
+        raise ValueError(f"unknown future_known_mode: {cfg.future_known_mode}")
+    if cfg.future_known_mode == "setpoint" and not cfg.future_exog:
+        raise ValueError("setpoint mode needs future_exog")
     if cfg.predict_inflow and (
-        not cfg.future_exog or "vazao_entrada" in cfg.future_known
+        not cfg.future_exog or inflow_trajectory_known(cfg)
     ):
         raise ValueError(
             "predict_inflow only applies when the future inflow is unknown"
@@ -640,6 +670,13 @@ def train(  # noqa: PLR0912, PLR0914, PLR0915 - linear on purpose
                 f"known_future_idx={tuple(given)} but the known "
                 f"columns are {known}"
             )
+        if cfg.future_known_mode == "setpoint" and (
+            ARCHITECTURES[cfg.model] is GOTASAutoencoder
+        ):
+            # The GOTA broadcasts the last row of every known column.
+            if set(known) != set(setpoint_columns(cfg)):
+                raise ValueError("GOTA setpoint: no other known columns")
+            model_kwargs["setpoint"] = True
     # With `future_exog`, every window is `input_window + output_window`
     # long (past + known future inputs, see `data.with_future_exog`).
     seen_window = cfg.input_window + cfg.output_window * cfg.future_exog
@@ -651,6 +688,14 @@ def train(  # noqa: PLR0912, PLR0914, PLR0915 - linear on purpose
         target_idx=list(layout.model_cols),
         **model_kwargs,
     )
+    if cfg.future_known_mode == "setpoint" and cfg.model in SETPOINT_BLIND:
+        model = SetpointGainWrapper(
+            model,
+            cfg.input_window,
+            cfg.output_window,
+            len(layout.model_cols),
+            setpoint_columns(cfg),
+        )
     if cfg.revin:
         model = RevINWrapper(model, n_nodes, TARGET_IDX, mode=cfg.revin)
     if cfg.leaky_integrator_idx:
@@ -767,9 +812,7 @@ def train(  # noqa: PLR0912, PLR0914, PLR0915 - linear on purpose
             cascade_inflow_col=INPUT_COLS.index("vazao_entrada"),
             cascade_outflow_col=TARGET_IDX[0],
             cascade_anchor_step=cfg.input_window - 1,
-            cascade_inflow_known=(
-                cfg.future_exog and "vazao_entrada" in cfg.future_known
-            ),
+            cascade_inflow_known=inflow_trajectory_known(cfg),
         )
         checkpoint = MLflowModelCheckpoint(
             dirpath=ckpt_dir, monitor="val_mse", mode="min", save_top_k=1
@@ -833,6 +876,7 @@ def train(  # noqa: PLR0912, PLR0914, PLR0915 - linear on purpose
             future_exog=cfg.future_exog,
             future_known_idx=known_columns(cfg),
             layout=layout,
+            setpoint_idx=setpoint_columns(cfg),
         )
         y_true = test_seg[cfg.input_window : cfg.input_window + len(y_pred)][
             :, TARGET_IDX

@@ -70,6 +70,7 @@ from mimo_sys.training.data import (
     DATA_PROCESSED,
     FEATURE_COLS,
     INPUT_IDX,
+    N_NODES,
     TARGET_IDX,
     load_splits,
 )
@@ -105,6 +106,7 @@ MASS_BALANCE_SEARCH = {
     "gotas_ss",
     "gotas_ae",
     "gotas_aex",
+    "gota_rx",
 }
 NEURAL = [
     "gotas",
@@ -114,6 +116,7 @@ NEURAL = [
     "gotas_ss",
     "gotas_ae",
     "gotas_aex",
+    "gota_rx",
     "mlp",
     "lstm",
     "gru",
@@ -132,6 +135,7 @@ LABELS = {
     "gotas_ae": "GOTAS-AE",
     "gotas_aex": "GOTA com atenção",
     "gotas_sa": "GOTA",
+    "gota_rx": "GOTA-RX",
     "mlp": "MLP",
     "lstm": "LSTM",
     "gru": "GRU",
@@ -250,6 +254,12 @@ def base_config(  # noqa: PLR0913
     )
 
 
+# O codificador do GOTA projeta, por banda, os `N_NODES` nós num latente
+# linear: acima de `N_NODES` o latente não ganha posto (8 e 16, da busca
+# antiga, já passavam de 7).
+LATENT = list(range(2, N_NODES + 1))
+
+
 def neural_config(
     trial: optuna.Trial, model: str, base: TrainConfig
 ) -> TrainConfig:
@@ -305,11 +315,13 @@ def neural_config(
         l1 = trial.suggest_float("message_l1_weight", 1e-4, 1e-2, log=True)
     elif model == "gotas_ss":
         # Autoencoder linear de espaço de estados (`docs/19`).
+        lags = trial.suggest_categorical("encoder_lags", [6, 12, 24])
+        state = trial.suggest_categorical("state_dim", [4, 8, 16, 32, 64])
         kwargs = {
-            "state_dim": trial.suggest_categorical("state_dim", [4, 8, 16]),
-            "encoder_lags": trial.suggest_categorical(
-                "encoder_lags", [6, 12, 24]
-            ),
+            # o estado resume `N_NODES x lags` valores: maior que isso não
+            # comprime nada
+            "state_dim": min(state, N_NODES * lags),
+            "encoder_lags": lags,
             "residual_hidden": trial.suggest_categorical(
                 "residual_hidden", [0, 8, 16, 32]
             ),
@@ -319,7 +331,7 @@ def neural_config(
         # Autoencoder por banda com atenção no latente (`docs/19`).
         kwargs = {
             "levels": trial.suggest_categorical("levels", [0, 2, 3, 4]),
-            "latent_dim": trial.suggest_categorical("latent_dim", [4, 8, 16]),
+            "latent_dim": trial.suggest_categorical("latent_dim", LATENT),
             "attention_dim": trial.suggest_categorical(
                 "attention_dim", [4, 8]
             ),
@@ -333,12 +345,34 @@ def neural_config(
             ),
         }
         l1 = trial.suggest_float("message_l1_weight", 1e-4, 1e-2, log=True)
+    elif model == "gota_rx":
+        # GOTA (média no lugar da atenção) com os termos lineares que
+        # branqueiam o resíduo, sob L2 (`outputs/autoresearch/gota/`).
+        kwargs = {
+            "levels": trial.suggest_categorical("levels", [0, 2, 3, 4]),
+            "latent_dim": trial.suggest_categorical("latent_dim", LATENT),
+            "attention": "mean",
+            "anchor": trial.suggest_categorical("anchor", ["mean", "last"]),
+            "residual_kind": "chebyshev",
+            "residual_hidden": 1,
+            "residual_lags": trial.suggest_categorical(
+                "residual_lags", [12, 24, 48]
+            ),
+            "residual_degree": trial.suggest_categorical(
+                "residual_degree", [2, 3, 5]
+            ),
+            "input_lags": trial.suggest_categorical("input_lags", [0, 3, 6]),
+            "ar_lags": trial.suggest_categorical("ar_lags", [0, 1, 3]),
+            "seasonal": trial.suggest_categorical("seasonal", [True, False]),
+            "ridge": trial.suggest_float("ridge", 1e-3, 1.0, log=True),
+        }
+        l1 = trial.suggest_float("message_l1_weight", 1e-4, 1e-2, log=True)
     elif model == "gotas_aex":
         # GOTAS-AE só com o resíduo de Chebyshev: o modelo inteiro é a
         # equação de `GOTASAutoencoder.equation` mais um polinômio NARX.
         kwargs = {
             "levels": trial.suggest_categorical("levels", [0, 2, 3, 4]),
-            "latent_dim": trial.suggest_categorical("latent_dim", [4, 8, 16]),
+            "latent_dim": trial.suggest_categorical("latent_dim", LATENT),
             "attention_dim": trial.suggest_categorical(
                 "attention_dim", [4, 8]
             ),
@@ -462,13 +496,43 @@ def armax_arrays(
     out = {}
     for split in splits:
         origins = starts[split] + np.arange(220 - H + 1)
+        spec = SCENARIOS[scenario]
+        known = spec["future_known"]
+        setpoint = spec.get("future_known_mode") == "setpoint"
+        pumps = "unknown" if "freq_b1" not in known else "trajectory"
         pred = armax_forecast(
-            model, y, u, origins, H, inflow_known=scenario == "full"
+            model,
+            y,
+            u,
+            origins,
+            H,
+            inflow_known="vazao_entrada" in known and not setpoint,
+            pumps="setpoint" if setpoint else pumps,
+            inflow_setpoint=setpoint and "vazao_entrada" in known,
         )
         out[f"{split}_true"] = np.stack([y[o : o + H] for o in origins])
         out[f"{split}_pred"] = pred
         out[f"{split}_nivel_cascata"] = pred[..., 1]
     return out
+
+
+def train_with_failures(cfg: TrainConfig, callbacks: list | None) -> object:
+    """Treino com falhas simuladas no passado, como o GOTA final.
+
+    Importa `run_gotas_v2` só aqui: ele importa este módulo.
+    """
+    import run_gotas_v2  # noqa: PLC0415
+
+    module = run_gotas_v2.train_module
+    original = module._augmentations  # noqa: SLF001
+    past = cfg.input_window
+    module._augmentations = lambda _cfg: run_gotas_v2.Compose(  # noqa: SLF001
+        [run_gotas_v2.FailureInjection(past)], p=1.0
+    )
+    try:
+        return train(cfg, extra_callbacks=callbacks)
+    finally:
+        module._augmentations = original  # noqa: SLF001
 
 
 def fit_predict(  # noqa: PLR0913
@@ -486,7 +550,10 @@ def fit_predict(  # noqa: PLR0913
     base = base_config(trial, scenario, fold, seed, "test" not in splits)
     if model in NEURAL:
         cfg = neural_config(trial, model, base)
-        result = train(cfg, extra_callbacks=callbacks)
+        if model == "gota_rx":
+            result = train_with_failures(cfg, callbacks)
+        else:
+            result = train(cfg, extra_callbacks=callbacks)
         net, pp = result.module.model.cpu().eval(), result.preprocessor
     else:
         cfg = replace(base, cascade_weight=0.0)

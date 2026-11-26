@@ -58,6 +58,7 @@ def with_future_exog(
     past: npt.NDArray,
     future: npt.NDArray,
     known_idx: list[int] | None = None,
+    setpoint_idx: list[int] | None = None,
 ) -> npt.NDArray:
     """Append the known future exogenous inputs to input windows.
 
@@ -72,6 +73,9 @@ def with_future_exog(
         future: `(n, output_window, n_cols)` the same rows' horizon,
             all columns, in the same (preprocessed) space.
         known_idx: Columns whose future values are real inputs.
+        setpoint_idx: Columns of `known_idx` known only at the last
+            horizon row (a setpoint for `t + H`): their other horizon
+            rows are zeroed too.
 
     Returns:
         `(n, input_window + output_window, n_cols)`.
@@ -79,6 +83,8 @@ def with_future_exog(
     idx = INPUT_IDX if known_idx is None else known_idx
     known = np.zeros_like(future)
     known[..., idx] = future[..., idx]
+    if setpoint_idx:
+        known[:, :-1, setpoint_idx] = 0.0
     return np.concatenate([past, known], axis=1)
 
 

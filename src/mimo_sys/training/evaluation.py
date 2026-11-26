@@ -127,6 +127,7 @@ def forecast_at_origin(  # noqa: PLR0913 - the production contract
     device: torch.device | str = "cpu",
     seq_first: bool = False,
     return_aux: bool = False,
+    setpoint_idx: list[int] | None = None,
 ) -> npt.NDArray | tuple[npt.NDArray, npt.NDArray]:
     """One forecast in production conditions, original scale.
 
@@ -154,6 +155,9 @@ def forecast_at_origin(  # noqa: PLR0913 - the production contract
         seq_first: Model takes `(window, batch, nodes)`.
         return_aux: Also return the auxiliary columns' forecast
             (`layout.aux_cols`, original scale).
+        setpoint_idx: Columns of `known_idx` known only at the last
+            horizon row (setpoint for `t + H`); their earlier horizon
+            values are dropped (NaN) before the preprocessor.
 
     Returns:
         `(output_window, N_TARGETS)` forecast of rows `t0 .. t0 + H`
@@ -164,6 +168,8 @@ def forecast_at_origin(  # noqa: PLR0913 - the production contract
     if future_known is not None:
         future = np.full((output_window, n_cols), np.nan)
         future[:, known_idx] = future_known
+        if setpoint_idx:
+            future[:-1, setpoint_idx] = np.nan
         block = np.concatenate([history, future])
     leak = (
         "the preprocessor mixes horizon rows into the past window "
@@ -178,10 +184,14 @@ def forecast_at_origin(  # noqa: PLR0913 - the production contract
         raise ValueError(leak)
     if future_known is not None:
         horizon = series[t0 : t0 + output_window]
-        if not np.isfinite(horizon[:, known_idx]).all():
+        seen = np.isfinite(horizon[:, known_idx])
+        if setpoint_idx:
+            cols = [list(known_idx).index(c) for c in setpoint_idx]
+            seen[:-1, cols] = True
+        if not seen.all():
             raise ValueError("known horizon columns are not finite")
         window = with_future_exog(
-            window[None], np.nan_to_num(horizon)[None], known_idx
+            window[None], np.nan_to_num(horizon)[None], known_idx, setpoint_idx
         )[0]
     x = torch.as_tensor(window, dtype=torch.float32).to(device)
     with torch.no_grad():
@@ -245,7 +255,7 @@ def forecast_origins(  # noqa: PLR0913 - mirrors forecast_at_origin
     return np.stack(outs)
 
 
-def chained_forecast(  # noqa: PLR0913
+def chained_forecast(  # noqa: PLR0913, PLR0917
     model: nn.Module,
     raw: npt.NDArray,
     preprocessor: TimeSeriesPreprocessor,
@@ -258,6 +268,7 @@ def chained_forecast(  # noqa: PLR0913
     future_exog: bool = False,
     future_known_idx: list[int] | None = None,
     layout: TargetLayout = TargetLayout(),
+    setpoint_idx: list[int] | None = None,
 ) -> npt.NDArray:
     """Chained `output_window`-step forecast in the original scale.
 
@@ -282,6 +293,8 @@ def chained_forecast(  # noqa: PLR0913
         future_known_idx: Columns known in the future (default: all
             inputs, see `data.with_future_exog`).
         layout: How the model's outputs add up to the 3 outputs.
+        setpoint_idx: Known columns given only at `t + H`, see
+            `forecast_at_origin`.
 
     Returns:
         `(n_steps, n_targets)` predictions for rows
@@ -300,6 +313,7 @@ def chained_forecast(  # noqa: PLR0913
         layout=layout,
         device=device,
         seq_first=seq_first,
+        setpoint_idx=setpoint_idx,
     )
     return preds.reshape(-1, N_TARGETS)
 

@@ -40,7 +40,9 @@ from mimo_sys.training.train import (
     TrainConfig,
     _windows,  # noqa: PLC2701
     add_derived_features,
+    inflow_trajectory_known,
     known_columns,
+    setpoint_columns,
     target_layout,
     train,
 )
@@ -154,7 +156,7 @@ def cascade_nivel(
         train_raw[:, nv], train_raw[:, inflow], train_raw[:, vz]
     )
     h = cfg.output_window
-    shift = 0 if "vazao_entrada" in cfg.future_known else 24
+    shift = 0 if inflow_trajectory_known(cfg) else 24
     return mass_balance_cascade_forecast(
         seg[origins - 1, nv],
         np.stack([seg[o - shift : o - shift + h, inflow] for o in origins]),
@@ -191,6 +193,7 @@ def evaluate(cfg: TrainConfig, result) -> dict[str, np.ndarray]:
             future_exog=cfg.future_exog,
             future_known_idx=known_columns(cfg),
             input_window=cfg.input_window,
+            setpoint_idx=setpoint_columns(cfg),
             layout=target_layout(cfg),
         )
         out[f"{name}_origins"] = origins

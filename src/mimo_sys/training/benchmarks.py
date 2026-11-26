@@ -23,6 +23,7 @@ ARMAX_RESIDUAL_SWEEPS = 3
 ARMAX_CLIP = 20.0  # standard deviations; keeps unstable candidates finite
 SEASON = 24
 INFLOW = INPUT_COLS.index("vazao_entrada")
+PUMP_IDX = [INPUT_COLS.index(c) for c in ("freq_b1", "freq_b2", "freq_b3")]
 # Lags given to the tree ensembles. Flattening a whole 168 h window gives
 # ~1400 features, and the histograms of a multi-output tree grow with
 # features x outputs x nodes: tens of GB on this problem.
@@ -272,6 +273,8 @@ def armax_forecast(  # noqa: PLR0913 - the forecast contract
     origins: npt.NDArray,
     horizon: int,
     inflow_known: bool = True,
+    pumps: str = "trajectory",
+    inflow_setpoint: bool = False,
 ) -> npt.NDArray:
     """Free-run from each origin, without any output after it.
 
@@ -283,6 +286,11 @@ def armax_forecast(  # noqa: PLR0913 - the forecast contract
         horizon: Forecast steps.
         inflow_known: Otherwise the future inflow is taken from the same
             hours one day earlier, as in the `pumps` scenario.
+        pumps: `trajectory` (every future hour known), `setpoint` (only
+            `t + H`; the hours before hold the last measured value) or
+            `unknown` (the last measured value over the whole horizon).
+        inflow_setpoint: The unknown future inflow still gets its known
+            value at `t + H` (`sp_full`).
 
     Returns:
         `(len(origins), horizon, 3)` forecasts in the original scale.
@@ -302,6 +310,14 @@ def armax_forecast(  # noqa: PLR0913 - the forecast contract
         if not inflow_known:
             shifted = us[origin - SEASON : origin - SEASON + horizon, INFLOW]
             sim_u[lag:, i, INFLOW] = shifted
+            if inflow_setpoint:
+                sim_u[-1, i, INFLOW] = us[origin + horizon - 1, INFLOW]
+        if pumps != "trajectory":
+            held = sim_u[lag:, i, PUMP_IDX]
+            held[:] = us[origin - 1, PUMP_IDX]
+            if pumps == "setpoint":
+                held[-1] = us[origin + horizon - 1, PUMP_IDX]
+            sim_u[lag:, i, PUMP_IDX] = held
     for step in range(lag, lag + horizon):
         for out, theta in enumerate(model.theta):
             x = _regressors(sim_y, sim_u, sim_e, step, model.order, out)

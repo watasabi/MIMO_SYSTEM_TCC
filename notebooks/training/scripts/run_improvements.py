@@ -53,7 +53,9 @@ from mimo_sys.training.train import (
     TrainConfig,
     _windows,  # noqa: PLC2701
     add_derived_features,
+    inflow_trajectory_known,
     known_columns,
+    setpoint_columns,
     target_layout,
     train,
 )
@@ -189,7 +191,7 @@ def cascade_nivel(  # noqa: PLR0913
     if inflow_pred is not None:
         future_inflow = inflow_pred
     else:
-        shift = 0 if "vazao_entrada" in cfg.future_known else 24
+        shift = 0 if inflow_trajectory_known(cfg) else 24
         future_inflow = np.stack(
             [seg[o - shift : o - shift + h, inflow] for o in origins]
         )
@@ -240,6 +242,7 @@ def evaluate(
             future_exog=cfg.future_exog,
             future_known_idx=known_columns(cfg),
             input_window=cfg.input_window,
+            setpoint_idx=setpoint_columns(cfg),
             layout=layout,
             return_aux=bool(layout.aux_cols),
         )
