@@ -15,7 +15,7 @@ do retreino (`outputs/cv/preds_setpoint`, semente 42).
 
 Saídas: `outputs/cv/report_setpoint_stats.{json,txt}`, figuras em
 `outputs/cv/figuras/residuos_setpoint/` e as do artigo (cenário
-`sp_full_h12`) em `outputs/cv/figuras/artigo_setpoint/`.
+`sem_futuro_h12`) em `outputs/cv/figuras/artigo_setpoint/`.
 
 Uso (da raiz do repo):
     uv run --extra ml --extra tune --extra boost python \
@@ -55,7 +55,7 @@ SCENARIOS = (
     "sem_futuro_h12",
 )
 FOCUS = ("gotas_aex", "xgboost", "catboost")
-ARTICLE_SCENARIO = "sp_full_h12"
+ARTICLE_SCENARIO = "sem_futuro_h12"
 FIGS = OUT / "figuras" / "residuos_setpoint"
 # figuras no estilo do artigo; quem edita o artigo as copia para `imagens/`
 ARTICLE_IMAGES = OUT / "figuras" / "artigo_setpoint"
