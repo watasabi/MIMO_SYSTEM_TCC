@@ -370,7 +370,10 @@ class GOTASAutoencoder(nn.Module):
         offset = out[0]
         gains = (out[1:] - offset).permute(1, 2, 0)  # (K, i, inputs)
         h = gains[..., : p * n].reshape(k, -1, p, n).clone()
-        g = gains[..., p * n :].reshape(k, -1, k, n_k)
+        if n_k:
+            g = gains[..., p * n :].reshape(k, -1, k, n_k)
+        else:  # sem entradas conhecidas (cenário sem futuro)
+            g = gains.new_zeros(k, gains.shape[1], k, 0)
         for i, node in enumerate(self.target_idx.tolist()):
             if self.anchor == "last":
                 h[:, i, -1, node] -= 1.0
