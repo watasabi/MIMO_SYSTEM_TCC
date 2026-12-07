@@ -42,7 +42,9 @@ CURVES = {
     "gotaa_E": ("GOTA", "#c0392b", "-"),
     "xgboost": ("XGBoost", "#1f4e79", "-"),
     "catboost": ("CatBoost", "#2e86c1", "--"),
+    "mpnn": ("MPNN", "#2e9e5b", "-"),
     "gru": ("GRU", "#27ae60", "-."),
+    "sgn": ("Symbolic GN", "#8e44ad", ":"),
 }
 OUTPUTS = (
     ("Vazão de distribuição (l/s)", 0),
@@ -60,6 +62,23 @@ mpl.rcParams.update(
         "pdf.fonttype": 42,
     }
 )
+
+
+# Os modelos do artigo, para a figura dos slides. O ARMAX fica de fora:
+# a rodada de setpoint não gravou as previsões dele por origem.
+ALL_CURVES = {
+    "gotaa_E": ("GOTA", "#c0392b", "-"),
+    "xgboost": ("XGBoost", "#1f4e79", "-"),
+    "catboost": ("CatBoost", "#2e86c1", "--"),
+    "mpnn": ("MPNN", "#2e9e5b", "-"),
+    "gru": ("GRU", "#27ae60", "-."),
+    "sgn": ("Symbolic GN", "#8e44ad", ":"),
+    "mlp": ("MLP", "#d68910", "-"),
+    "seq2seq_latent_gnn": ("Seq2SeqLatentGNN", "#a04000", "--"),
+    "lstm": ("LSTM", "#17a589", ":"),
+    "stemgnn": ("StemGNN", "#cb4335", ":"),
+    "fourier_gnn": ("FourierGNN", "#5d6d7e", "--"),
+}
 
 
 def runs(model: str, scenario: str, fold: int) -> list[dict]:
@@ -111,6 +130,32 @@ def figure_horizon_one(scenario: str = "sem_futuro_h12") -> None:
     plt.close(fig)
 
 
+def figure_horizon_all(scenario: str = "sem_futuro_h12") -> None:
+    """R² por passo dos modelos num cenário, para os slides."""
+    fig, ax = plt.subplots(figsize=(WIDTH_IN, 3.4))
+    steps = np.arange(1, H + 1)
+    for model, (label, color, style) in ALL_CURVES.items():
+        curve = horizon_curve(model, scenario)
+        print(f"{scenario} {label} {curve[0]:.2f} -> {curve[-1]:.2f}")
+        lw = 2.4 if model == "gotaa_E" else 1.4
+        ax.plot(steps, curve, style, color=color, lw=lw, label=label)
+    ax.set_xlabel("Passo do horizonte (horas)")
+    ax.set_ylabel("R² médio das três saídas")
+    ax.set_xticks(steps)
+    ax.set_ylim(-1.5, 1.0)
+    ax.grid(alpha=0.3)
+    ax.legend(
+        ncol=1,
+        loc="center left",
+        bbox_to_anchor=(1.01, 0.5),
+        frameon=False,
+        fontsize=8,
+    )
+    fig.tight_layout()
+    fig.savefig(FIGURES / f"todos_r2_por_passo_{scenario}.pdf")
+    plt.close(fig)
+
+
 def figure_horizon() -> None:
     fig, axes = plt.subplots(
         1, 3, figsize=(WIDTH_IN, 2.6), sharey=True, sharex=True
@@ -139,25 +184,33 @@ def figure_horizon() -> None:
     plt.close(fig)
 
 
-def figure_series(scenario: str = "sem_futuro_h12", fold: int = 5) -> None:
+def figure_series(
+    scenario: str = "sem_futuro_h12",
+    fold: int = 5,
+    figsize: tuple[float, float] = (WIDTH_IN, 6.0),
+    suffix: str = "",
+    short_labels: bool = False,
+) -> None:
     rs = runs("gotaa_E", scenario, fold)
     true = rs[0]["test_true"]
     pred = np.mean([r["test_pred"] for r in rs], axis=0)
     start = FOLDS[fold - 1].val_end
     origins = np.arange(0, len(true), H)
     hours = start + np.arange(len(origins) * H)
-    fig, axes = plt.subplots(3, 1, figsize=(WIDTH_IN, 6.0), sharex=True)
+    fig, axes = plt.subplots(3, 1, figsize=figsize, sharex=True)
     for ax, (label, i), letter in zip(axes, OUTPUTS, "abc", strict=True):
         ax.plot(hours, true[origins, :, i].ravel(), color="black", lw=1.2)
         ax.plot(hours, pred[origins, :, i].ravel(), color="#c0392b", lw=1.2)
         for o in origins:
             ax.axvline(start + o, color="0.85", lw=0.6, zorder=0)
-        ax.set_ylabel(label)
+        ax.set_ylabel(
+            label.replace(" de distribuição", "") if short_labels else label
+        )
         ax.text(0.01, 0.95, f"({letter})", transform=ax.transAxes, va="top")
         ax.grid(alpha=0.25)
     axes[-1].set_xlabel("Hora da série")
     fig.tight_layout()
-    fig.savefig(FIGURES / f"gota_serie_{scenario}_f{fold}.pdf")
+    fig.savefig(FIGURES / f"gota_serie_{scenario}_f{fold}{suffix}.pdf")
     plt.close(fig)
 
 
@@ -165,7 +218,9 @@ def main() -> None:
     FIGURES.mkdir(parents=True, exist_ok=True)
     figure_horizon()
     figure_horizon_one()
+    figure_horizon_all()
     figure_series()
+    figure_series(figsize=(10.0, 4.4), suffix="_slide", short_labels=True)
     for scenario, _ in SCENARIOS:
         for model, (label, *_) in CURVES.items():
             c = horizon_curve(model, scenario)
