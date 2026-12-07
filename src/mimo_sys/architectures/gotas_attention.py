@@ -86,6 +86,9 @@ class GOTASAttention(nn.Module):
             `prior_weight` more in the group lasso (E).
         prior_weight: Extra group-lasso weight of non-prior cross edges.
         known_future_idx: Nodes whose future values are real inputs.
+        cross_edges: `False` drops every edge `j -> i`, `j != i` (ablation).
+        uniform_attention: `True` replaces the learned attention by the
+            plain mean over the lags (ablation).
     """
 
     def __init__(  # noqa: PLR0913, PLR0915 - every knob is a config field
@@ -110,6 +113,8 @@ class GOTASAttention(nn.Module):
         prior_edges: tuple[tuple[int, int], ...] = (),
         prior_weight: float = 0.0,
         known_future_idx: tuple[int, ...] = DEFAULT_KNOWN_FUTURE,
+        cross_edges: bool = True,
+        uniform_attention: bool = False,
     ) -> None:
         super().__init__()
         self.n_nodes = n_nodes
@@ -202,6 +207,10 @@ class GOTASAttention(nn.Module):
                 prior[i, j] = 1.0
         self.register_buffer("prior_mask", prior)
         self.prior_weight = prior_weight
+        if levels > 0 and not cross_edges:
+            raise ValueError("cross_edges=False is not combined with bands")
+        self.cross_edges = cross_edges
+        self.uniform_attention = uniform_attention
 
     def _own(self) -> torch.Tensor:
         """`(i, j)` own-edge mask; rebuilt for models saved before it."""
@@ -252,6 +261,9 @@ class GOTASAttention(nn.Module):
             )
         else:
             grafo = (edges * (1 - own)).sum(-1)
+        # `getattr`: modelos salvos antes da opção não têm o atributo.
+        if not getattr(self, "cross_edges", True):
+            grafo = torch.zeros_like(grafo)
         known = (
             x[:, self.past_len :, self.known_idx]
             - last[:, None, self.known_idx]
@@ -294,6 +306,8 @@ class GOTASAttention(nn.Module):
             # Não `+=`: `query` é uma visão do parâmetro.
             query = query + shift.transpose(1, 2)  # noqa: PLR6104
         scores = torch.einsum("bikd,jld->bikjl", query, self.key) * self.scale
+        if getattr(self, "uniform_attention", False):
+            scores = torch.zeros_like(scores)
         return torch.softmax(scores, dim=-1)
 
     def _band_attention(self, x: torch.Tensor | None) -> torch.Tensor:

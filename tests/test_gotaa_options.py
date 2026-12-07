@@ -85,3 +85,16 @@ def test_penalties_grow_with_their_weights() -> None:
 def test_bands_and_latent_are_exclusive() -> None:
     with pytest.raises(ValueError, match="bands"):
         make(levels=2, latent_states=2)
+
+
+def test_ablation_without_cross_edges() -> None:
+    model = make(cross_edges=False)
+    x = torch.rand(4, WINDOW, N_NODES)
+    assert not model.parts(x)["grafo"].any()
+
+
+def test_ablation_uniform_attention() -> None:
+    attn = make(uniform_attention=True).attention()
+    torch.testing.assert_close(
+        attn, torch.full_like(attn, 1 / (WINDOW - H - 1))
+    )
